@@ -9,6 +9,7 @@ import { CHART_APP_HTML, CHART_UI_URI, MCP_APP_MIME_TYPE } from "./chart-app";
 import { CHART_META_KEY, dayCharts, trendCharts } from "./charts";
 import { CYCLE_HISTORY_MAX, fetchCycle } from "./cycle";
 import { fetchFitnessProfile, fetchVo2Max, fetchWeight } from "./fitness";
+import { decodeActivityFile } from "./fit";
 import {
 	ACTIVITY_UNITS,
 	addDays,
@@ -38,6 +39,7 @@ export const SERVER_INSTRUCTIONS =
 	"VO2 max, weight and body composition, Fitness Age, heart rate zones, logged food, Health Snapshots). Dates are YYYY-MM-DD calendar dates in the user's local time; when a " +
 	"date is omitted, 'today' follows the timezone in the user's Garmin profile. Distances are meters, durations seconds, speeds m/s " +
 	"unless a field name says otherwise. Use get_activities to find activityIds, then get_activity_details for one workout. " +
+	"Use get_activity_fit for recorded FIT laps, session data and time-series measurements; paginate as needed. " +
 	"For questions about longer periods (trends, averages, totals, comparing weeks or months) use get_trends, which " +
 	"summarizes up to a year per call, instead of fetching day-by-day data. For heart rate through a single day, " +
 	"the overnight HRV readings or SpO2 of one night, use get_day_details.";
@@ -234,6 +236,60 @@ export function registerTools(server: McpServer, ctx: ToolContext, options: Tool
 					shaped.plannedWorkoutError = workouts.error;
 				}
 				return shaped;
+			}),
+	);
+
+	// ------------------------------------------------------------------ original FIT activity data
+	server.registerTool(
+		"get_activity_fit",
+		{
+			title: "Get recorded FIT activity data",
+			description:
+				"Download and decode the original FIT file of a Garmin activity. By default returns recorded laps " +
+				"with pace, heart rate, power, cadence, duration and workout step index when present. " +
+				"Use view=records for original time-series measurements (not resampled), view=sessions for session summaries, " +
+				"view=events for timer events, or view=zones for stored zone messages. " +
+				"Read pagination totals and hasMore; use nextStart to continue the same view. " +
+				"The requested page is exact; absent values remain absent. FIT laps are not necessarily kilometers. " +
+				"FIT cadence is in cycles/min, not automatically steps/min. Stored zone durations may be absent. " +
+				"If a file is unavailable or cannot be decoded, report the error; never substitute activity averages for laps.",
+			inputSchema: {
+				activityId: z.union([z.number().int().positive(), z.string().regex(/^[1-9]\d*$/)])
+					.describe("The activityId returned by get_activities."),
+				view: z.enum(["laps", "records", "sessions", "events", "zones"]).default("laps")
+					.describe("Which native FIT message type to read; defaults to recorded laps."),
+				start: z.number().int().min(0).default(0).describe("Zero-based offset into the chosen view."),
+				limit: z.number().int().min(1).max(100).default(50).describe("Number of messages per page, 1–100."),
+			},
+			annotations: { title: "Get recorded FIT activity data", ...READ_ONLY },
+		},
+		async ({ activityId, view, start, limit }) =>
+			run("get_activity_fit", async () => {
+				const id = String(activityId);
+				const bytes = await ctx.garmin().downloadActivity(id);
+				const fit = await decodeActivityFile(bytes);
+				const views = {
+					laps: fit.laps,
+					records: fit.records,
+					sessions: fit.sessions,
+					events: fit.timerEvents,
+					zones: fit.zoneMessages,
+				};
+				const items = views[view].slice(start, start + limit);
+				const total = views[view].length;
+				const next = start + items.length;
+				return {
+					activityId: id,
+					source: "original FIT activity file",
+					view,
+					counts: Object.fromEntries(Object.entries(views).map(([name, values]) => [name, values.length])),
+					start, limit, count: items.length, total,
+					hasMore: next < total,
+					nextStart: next < total ? next : null,
+					developerFieldsSkipped: fit.developerFieldsSkipped,
+					notes: fit.notes,
+					items,
+				};
 			}),
 	);
 

@@ -16,6 +16,7 @@ import { fakeGarmin, spanDays } from "./helpers";
 const ALL_TOOLS = [
 	"get_activities",
 	"get_activity_details",
+	"get_activity_fit",
 	"get_daily_summary",
 	"get_sleep_data",
 	"get_hrv_data",
@@ -59,7 +60,7 @@ function freezeDate(iso: string) {
 afterEach(() => vi.useRealTimers());
 
 describe("server", () => {
-	it("lists exactly the thirteen tools, all read-only, with input schemas and descriptions", async () => {
+	it("lists exactly the fourteen tools, all read-only, with input schemas and descriptions", async () => {
 		const { client } = await connect();
 		const { tools } = await client.listTools();
 		expect(tools.map((t) => t.name).sort()).toEqual([...ALL_TOOLS].sort());
@@ -80,6 +81,36 @@ describe("server", () => {
 	});
 });
 
+// A synthetic FIT activity (three records, one lap); no real athlete data or credentials.
+const TEST_FIT = "DiCYCH4AAAAuRklU+npAAAAUAAb9BIYDAQIEAQIFBIYGAoQHAoQAADIkRZZaECcAAKAPLAGBl1ugKAAAoA8uAQACMiRF/1owKgAAoA///0EAABMACf0EhgIEhgcEhggEhgkEhg0ChA8BAhMChEcChAECMiRFADIkRdAHAADQBwAAIAMAAKAPli0BAwDHAg==";
+
+describe("get_activity_fit", () => {
+	it("reads native laps and paginates original records without inventing missing metrics", async () => {
+		const { call, garmin } = await connect();
+		const download = vi.fn(async (_id: string) => Uint8Array.from(Buffer.from(TEST_FIT, "base64")));
+		garmin.client.downloadActivity = download;
+		const lapResult = await call("get_activity_fit", { activityId: 9 });
+		expect(lapResult.isError).toBe(false);
+		const laps = lapResult.json();
+		expect(laps).toMatchObject({ activityId: "9", view: "laps", count: 1, total: 1, hasMore: false, nextStart: null, counts: { records: 3, laps: 1 } });
+		expect(laps.items[0]).toMatchObject({ index: 1, distanceM: 8, timerSec: 2, avgPaceSecPerKm: 250, avgHR: 150, avgPowerW: 301, workoutStepIndex: 3 });
+		const first = (await call("get_activity_fit", { activityId: "9", view: "records", limit: 2 })).json();
+		expect(first).toMatchObject({ total: 3, count: 2, hasMore: true, nextStart: 2 });
+		expect(first.items[1]).toMatchObject({ heartRate: 151, powerW: 302, cadenceCyclesPerMin: 91, distanceM: 104 });
+		const last = (await call("get_activity_fit", { activityId: 9, view: "records", start: first.nextStart, limit: 2 })).json();
+		expect(last).toMatchObject({ total: 3, count: 1, hasMore: false, nextStart: null });
+		expect(last.items[0]).not.toHaveProperty("powerW");
+		expect(download.mock.calls).toEqual([["9"], ["9"], ["9"]]);
+	});
+
+	it("returns an error for an invalid download instead of fabricating activity details", async () => {
+		const { call, garmin } = await connect();
+		garmin.client.downloadActivity = async () => new Uint8Array([0, 0, 0, 0]);
+		const result = await call("get_activity_fit", { activityId: 9 });
+		expect(result.isError).toBe(true);
+	});
+});
+
 describe("argument validation", () => {
 	it.each([
 		["get_activities", { limit: 101 }],
@@ -87,6 +118,8 @@ describe("argument validation", () => {
 		["get_activities", { sortBy: "pace" }],
 		["get_activities", { area: { north: 95, south: 0, east: 0, west: 0 } }],
 		["get_activity_details", { activityId: "abc" }],
+		["get_activity_fit", { activityId: "abc" }],
+		["get_activity_fit", { activityId: 9, limit: 101 }],
 		["get_body_battery", { chunks: 500 }],
 		["get_day_details", { intervalMinutes: 2 }],
 		["get_trends", { metrics: ["steps"] }],
@@ -487,7 +520,7 @@ describe("get_menstrual_cycle (opt-in)", () => {
 		const on = await connect(() => ({}), "UTC", { cycleTracking: true });
 		const names = (await on.client.listTools()).tools.map((x) => x.name);
 		expect(names).toContain("get_menstrual_cycle");
-		expect(names).toHaveLength(14);
+		expect(names).toHaveLength(15);
 	});
 
 	it("today in the user's zone, with today as Garmin's reference date", async () => {

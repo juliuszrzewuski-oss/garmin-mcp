@@ -246,7 +246,8 @@ describe("connecting a client", () => {
 		expect(mcp.sessionId()).toBeTruthy();
 
 		const list = await mcp.send("tools/list");
-		expect(list.result.tools).toHaveLength(13);
+		expect(list.result.tools).toHaveLength(14);
+		expect(list.result.tools.map((t: { name: string }) => t.name)).toContain("get_activity_fit");
 
 		// MCP Apps: get_trends points to the chart app, which the server serves as a resource.
 		const trends = list.result.tools.find((t: { name: string }) => t.name === "get_trends");
