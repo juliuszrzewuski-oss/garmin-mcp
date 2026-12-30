@@ -520,7 +520,7 @@ describe("get_menstrual_cycle (opt-in)", () => {
 		const on = await connect(() => ({}), "UTC", { cycleTracking: true });
 		const names = (await on.client.listTools()).tools.map((x) => x.name);
 		expect(names).toContain("get_menstrual_cycle");
-		expect(names).toHaveLength(14);
+		expect(names).toHaveLength(15);
 	});
 
 	it("today in the user's zone, with today as Garmin's reference date", async () => {
