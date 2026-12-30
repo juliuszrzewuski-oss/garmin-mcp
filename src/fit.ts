@@ -49,6 +49,20 @@ function values(d:DataView,p:number,f:Field,little:boolean):(number|null)[]{
 function num(v:Values,id:number,scale=1,offset=0){const n=v.get(id)?.[0];return n==null?undefined:n/scale-offset;}
 function arr(v:Values,id:number,scale=1){return v.get(id)?.map(n=>n===null?null:n/scale);}
 function time(t:number|undefined){return t===undefined||t<0x10000000?undefined:new Date((t+FIT_EPOCH)*1000).toISOString();}
+/** FIT summary timestamps can disagree with the recorded start and elapsed duration. */
+function summaryEndTime(v:Values,ts:number|undefined){
+ const start=num(v,2),elapsed=num(v,7,1000),recorded=time(ts);
+ const validStart=start!==undefined&&time(start)!==undefined;
+ if(validStart&&elapsed!==undefined&&elapsed>=0){
+  const expected=start+elapsed;
+  // FIT timestamp/start_time are whole seconds; allow their rounding uncertainty.
+  if(recorded===undefined||ts===undefined||ts<start||Math.abs(ts-expected)>1.5){
+   return {endTime:time(expected),endTimeSource:"derived_from_start_elapsed",recordedTimestamp:recorded};
+  }
+ }
+ if(recorded!==undefined&&(!validStart||ts!>=start))return {endTime:recorded,endTimeSource:"fit_timestamp"};
+ return {recordedTimestamp:recorded};
+}
 function pace(speed:number|undefined){return speed!==undefined&&speed>0?Math.round(1000/speed*10)/10:undefined;}
 function cadence(v:Values,id:number,fraction?:number){const n=num(v,id);return n===undefined?undefined:n+(fraction===undefined?0:num(v,fraction,128)??0);}
 export function decodeFit(a:Uint8Array){
@@ -64,11 +78,11 @@ export function decodeFit(a:Uint8Array){
  for(let j=0;j<def.fields.length;j++){const f=def.fields[j]!;if(compressed&&j===0){v.set(253,[stamp!]);continue;}check(p+f.size<=end,"truncated data message");if(wanted.has(def.global)||f.id===253)v.set(f.id,values(d,p,f,def.little));p+=f.size;}
  check(p+def.developerBytes<=end,"truncated developer data");p+=def.developerBytes;const ts=num(v,253);if(ts!==undefined)lastTime=ts;
  if(def.global===20){check(records.length<MAX_RECORDS,"too many records");const speed=num(v,73,1000)??num(v,6,1000);records.push({timestamp:time(ts),fitTimestamp:ts,distanceM:num(v,5,100),speedMps:speed,paceSecPerKm:pace(speed),heartRate:num(v,3),powerW:num(v,7),cadenceCyclesPerMin:num(v,52,256)??cadence(v,4,53),altitudeM:num(v,78,5,500)??num(v,2,5,500),verticalOscillationMm:num(v,39,10),groundContactTimeMs:num(v,41,10),temperatureC:num(v,13)});}
- else if(def.global===19){check(laps.length<10000,"too many laps");const speed=num(v,110,1000)??num(v,13,1000);laps.push({index:laps.length+1,startTime:time(num(v,2)),endTime:time(ts),elapsedSec:num(v,7,1000),timerSec:num(v,8,1000),distanceM:num(v,9,100),avgSpeedMps:speed,avgPaceSecPerKm:pace(speed),maxSpeedMps:num(v,111,1000)??num(v,14,1000),avgHR:num(v,15),maxHR:num(v,16),avgCadenceCyclesPerMin:num(v,17),maxCadenceCyclesPerMin:num(v,18),avgPowerW:num(v,19),maxPowerW:num(v,20),ascentM:num(v,21),descentM:num(v,22),intensityCode:num(v,23),lapTriggerCode:num(v,24),sportCode:num(v,25),workoutStepIndex:num(v,71),timeInHrZonesSec:arr(v,57,1000)});}
- else if(def.global===18){check(sessions.length<1000,"too many sessions");const speed=num(v,124,1000)??num(v,14,1000);sessions.push({startTime:time(num(v,2)),endTime:time(ts),sportCode:num(v,5),subSportCode:num(v,6),elapsedSec:num(v,7,1000),timerSec:num(v,8,1000),distanceM:num(v,9,100),avgSpeedMps:speed,avgHR:num(v,16),maxHR:num(v,17),avgPowerW:num(v,20),timeInHrZonesSec:arr(v,65,1000)});}
+ else if(def.global===19){check(laps.length<10000,"too many laps");const speed=num(v,110,1000)??num(v,13,1000);laps.push({index:laps.length+1,startTime:time(num(v,2)),...summaryEndTime(v,ts),elapsedSec:num(v,7,1000),timerSec:num(v,8,1000),distanceM:num(v,9,100),avgSpeedMps:speed,avgPaceSecPerKm:pace(speed),maxSpeedMps:num(v,111,1000)??num(v,14,1000),avgHR:num(v,15),maxHR:num(v,16),avgCadenceCyclesPerMin:num(v,17),maxCadenceCyclesPerMin:num(v,18),avgPowerW:num(v,19),maxPowerW:num(v,20),ascentM:num(v,21),descentM:num(v,22),intensityCode:num(v,23),lapTriggerCode:num(v,24),sportCode:num(v,25),workoutStepIndex:num(v,71),timeInHrZonesSec:arr(v,57,1000)});}
+ else if(def.global===18){check(sessions.length<1000,"too many sessions");const speed=num(v,124,1000)??num(v,14,1000);sessions.push({startTime:time(num(v,2)),...summaryEndTime(v,ts),sportCode:num(v,5),subSportCode:num(v,6),elapsedSec:num(v,7,1000),timerSec:num(v,8,1000),distanceM:num(v,9,100),avgSpeedMps:speed,avgHR:num(v,16),maxHR:num(v,17),avgPowerW:num(v,20),timeInHrZonesSec:arr(v,65,1000)});}
  else if(def.global===21&&num(v,0)===0){check(events.length<10000,"too many timer events");events.push({timestamp:time(ts),fitTimestamp:ts,eventTypeCode:num(v,1)});}
  else if(def.global===216){check(zones.length<10000,"too many zone messages");zones.push({referenceMessage:num(v,0),referenceIndex:num(v,1),timeInHrZonesSec:arr(v,2,1000)});}
  }
- check(records.length>0||laps.length>0||sessions.length>0,"no activity messages decoded");return {records,laps,sessions,timerEvents:events,zoneMessages:zones,developerFieldsSkipped,notes:["Native FIT fields only; absent values are not estimated. Cadence is FIT cycles/min, not automatically steps/min. Zone array indexes are as stored, not inferred current zone boundaries. Timer events identify pauses. GPS coordinates and developer fields are omitted."]};
+ check(records.length>0||laps.length>0||sessions.length>0,"no activity messages decoded");return {records,laps,sessions,timerEvents:events,zoneMessages:zones,developerFieldsSkipped,notes:["Native FIT fields; absent measurements are not estimated. Lap/session endTime may be derived from startTime and elapsedSec if the recorded timestamp is missing or inconsistent; endTimeSource identifies the source and recordedTimestamp preserves any inconsistent original timestamp. Cadence is FIT cycles/min, not automatically steps/min. Zone array indexes are as stored, not inferred current zone boundaries. Timer events identify pauses. GPS coordinates and developer fields are omitted."]};
 }
 export async function decodeActivityFile(a:Uint8Array){return decodeFit(await extractFit(a));}
