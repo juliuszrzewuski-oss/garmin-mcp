@@ -99,12 +99,62 @@ export class GarminClient {
 		}
 	}
 
-	private fetchWithToken(url: URL, token: string): Promise<Response> {
+	/** Download the original activity archive from the Garmin Personal API. */
+	async downloadActivity(activityId: string): Promise<Uint8Array> {
+		if (!/^[1-9]\d*$/.test(activityId)) {
+			throw new GarminApiError("Invalid activity ID.", 400, "/download-service/files/activity");
+		}
+		const path = `/download-service/files/activity/${activityId}`;
+		const url = new URL(path, GARMIN_API_BASE);
+		const accept = "application/zip, application/x-zip-compressed, application/octet-stream, */*";
+		let token = await this.getAccessToken();
+		let response = await this.fetchWithToken(url, token, accept);
+		if (response.status === 401) {
+			await this.invalidateToken();
+			token = await this.getAccessToken();
+			response = await this.fetchWithToken(url, token, accept);
+		}
+		if (!response.ok) throw await toApiError(response, path);
+		// Bound memory use for the Worker, even when Content-Length is absent.
+		const maxBytes = 16 * 1024 * 1024;
+		if (Number(response.headers.get("Content-Length")) > maxBytes) {
+			await response.body?.cancel();
+			throw new GarminApiError("Activity archive exceeds the 16 MiB limit.", 413, path);
+		}
+		if (!response.body) throw new GarminApiError("Empty activity archive.", 502, path);
+		const reader = response.body.getReader();
+		const chunks: Uint8Array[] = [];
+		let total = 0;
+		try {
+			while (true) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				total += value.byteLength;
+				if (total > maxBytes) {
+					await reader.cancel();
+					throw new GarminApiError("Activity archive exceeds the 16 MiB limit.", 413, path);
+				}
+				chunks.push(value);
+			}
+		} finally {
+			reader.releaseLock();
+		}
+		if (total === 0) throw new GarminApiError("Empty activity archive.", 502, path);
+		const bytes = new Uint8Array(total);
+		let offset = 0;
+		for (const chunk of chunks) {
+			bytes.set(chunk, offset);
+			offset += chunk.byteLength;
+		}
+		return bytes;
+	}
+
+	private fetchWithToken(url: URL, token: string, accept = "application/json"): Promise<Response> {
 		return fetch(url.toString(), {
 			method: "GET",
 			headers: {
 				Authorization: `Bearer ${token}`,
-				Accept: "application/json",
+				Accept: accept,
 				"User-Agent": USER_AGENT,
 			},
 			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
